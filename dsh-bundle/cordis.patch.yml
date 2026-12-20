@@ -1,0 +1,11 @@
+- insert:
+    - id: libresprite-mcp
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: libresprite
+        transport: stdio
+        command: 'C:\Program Files\nodejs\node.exe'
+        args: ['C:/Users/domin/.libresprite-mcp/app/dist/index.js']
+        env:
+          LIBRESPRITE_MCP_NO_AUTO_INSTALL: '1'
+        failOnStartupError: false
