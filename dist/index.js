@@ -37080,6 +37080,18 @@ function diffRasters(before, after) {
   }
   return out2;
 }
+function makeDelta(before, patch) {
+  const w = before.width;
+  const d = new Uint32Array(patch.length * 4);
+  for (let i = 0; i < patch.length; i++) {
+    const [x, y, c] = patch[i];
+    d[i * 4] = x;
+    d[i * 4 + 1] = y;
+    d[i * 4 + 2] = before.px[y * w + x];
+    d[i * 4 + 3] = c;
+  }
+  return d;
+}
 function linePoints(x0, y0, x1, y1) {
   const pts = [];
   const dx = Math.abs(x1 - x0);
@@ -38136,7 +38148,7 @@ var PREVIEW_HTML = `<!doctype html>
   es.addEventListener('frame', (e) => {
     const f = JSON.parse(e.data);
     if (!img) { stage.textContent = ''; stage.className = 'stage'; img = new Image(); stage.appendChild(img); }
-    img.src = 'data:image/png;base64,' + f.png;
+    img.src = '/frame.png?t=' + f.ts;
     const scale = Math.max(1, Math.floor(Math.min(1024 / f.width, (innerHeight * 0.75) / f.height)));
     img.style.width = (f.width * scale) + 'px';
     img.style.height = (f.height * scale) + 'px';
@@ -38264,7 +38276,7 @@ var Bridge = class {
   // ---------------------------------------------------------------- preview
   publishFrame(png, meta3) {
     this.lastFrame = { png, meta: meta3 };
-    this.broadcast("frame", { ...meta3, png: png.toString("base64") });
+    this.broadcast("frame", meta3);
   }
   publishStatus(status) {
     this.broadcast("status", status);
@@ -38325,7 +38337,7 @@ data: ${JSON.stringify({ connected: this.isConnected, hello: this.hello })}
       if (this.lastFrame) {
         res.write(
           `event: frame
-data: ${JSON.stringify({ ...this.lastFrame.meta, png: this.lastFrame.png.toString("base64") })}
+data: ${JSON.stringify(this.lastFrame.meta)}
 
 `
         );
@@ -38465,15 +38477,33 @@ var Router = class {
       throw new Error(`That change was made in ${entry.kind} mode; the active backend is ${backend.kind}.`);
     }
     const current = await backend.readLayer(entry.layer, entry.frame);
-    const target2 = redo ? entry.after : entry.before;
     const restored = current.clone();
-    for (const [x, y] of diffRasters(entry.before, entry.after)) restored.set(x, y, target2.get(x, y));
+    const delta = entry.delta;
+    const off = redo ? 3 : 2;
+    for (let i = 0; i < delta.length; i += 4) restored.set(delta[i], delta[i + 1], delta[i + off]);
     await backend.writeLayer(entry.layer, entry.frame, current, restored);
     to.push(entry);
     return { label: entry.label, layer: entry.layer, frame: entry.frame };
   }
   // ------------------------------------------------------------- preview
+  previewBusy = false;
+  previewNext = null;
   async publishPreview(backend, frame, tool) {
+    if (!this.bridge.hasViewers) return;
+    this.previewNext = { backend, frame, tool };
+    if (this.previewBusy) return;
+    this.previewBusy = true;
+    try {
+      while (this.previewNext) {
+        const next = this.previewNext;
+        this.previewNext = null;
+        await this.renderPreview(next.backend, next.frame, next.tool);
+      }
+    } finally {
+      this.previewBusy = false;
+    }
+  }
+  async renderPreview(backend, frame, tool) {
     if (!this.bridge.hasViewers) return;
     try {
       const info = await backend.info();
@@ -38542,10 +38572,11 @@ async function editLayer(router, args, label, edit) {
     const before = await backend.readLayer(layer, frame);
     const after = before.clone();
     edit(after, info);
-    const changed = diffRasters(before, after).length;
+    const patch = diffRasters(before, after);
+    const changed = patch.length;
     if (changed > 0) {
-      await backend.writeLayer(layer, frame, before, after);
-      router.record({ kind: backend.kind, layer, frame, before, after, label });
+      await backend.writeLayer(layer, frame, before, after, patch);
+      router.record({ kind: backend.kind, layer, frame, delta: makeDelta(before, patch), label });
       void router.publishPreview(backend, frame, label);
     }
     return ok(
@@ -38647,10 +38678,10 @@ var LiveBackend = class {
     this.dimsCache = { width: r.width, height: r.height, at: Date.now() };
     return this.dimsCache;
   }
-  async writeLayer(layer, frame, before, after) {
+  async writeLayer(layer, frame, before, after, patch0) {
     try {
       if (before) {
-        const patch = diffRasters(before, after);
+        const patch = patch0 ?? diffRasters(before, after);
         if (patch.length === 0) return;
         if (patch.length < after.width * after.height / 4) {
           const data = [];
@@ -39448,10 +39479,11 @@ function registerLayerTools(server, router) {
         for (const li of layers) {
           const src = await backend.readLayer(li, f);
           const before = await backend.readLayer(li, t);
-          const n = diffRasters(before, src).length;
+          const patch = diffRasters(before, src);
+          const n = patch.length;
           if (n === 0) continue;
-          await backend.writeLayer(li, t, before, src);
-          router.record({ kind: backend.kind, layer: li, frame: t, before, after: src, label: "copy_frame_pixels" });
+          await backend.writeLayer(li, t, before, src, patch);
+          router.record({ kind: backend.kind, layer: li, frame: t, delta: makeDelta(before, patch), label: "copy_frame_pixels" });
           changed += n;
         }
         void router.publishPreview(backend, t, "copy_frame_pixels");

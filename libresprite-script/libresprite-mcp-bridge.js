@@ -1,4 +1,5 @@
 /// listen Paint
+///permission net.fetch fs.read fs.write
 // LibreSprite MCP bridge (installed by `libresprite-mcp install-script`).
 //
 // The "/// listen Paint" line above makes LibreSprite load this script on
@@ -51,6 +52,9 @@ function run(name, params) {
 }
 
 function frameCount() {
+  // Nowsze LibreSprite udostępnia sprite.totalFrames; starsze wracają do GotoLastFrame.
+  var ts = app.activeSprite && app.activeSprite.totalFrames;
+  if (typeof ts === "number" && ts > 0) return ts;
   var cur = app.activeFrameNumber;
   run("GotoLastFrame");
   var n = app.activeFrameNumber + 1;
